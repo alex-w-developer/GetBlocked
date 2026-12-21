@@ -131,7 +131,7 @@ function setActionTitle(tabId, title) {
 function configureActionBadge() {
   chrome.action.setBadgeBackgroundColor({ color: "#0f766e" });
 
-  chrome.declarativeNetRequest.setExtensionActionOptions(
+  chrome.declarativeNetRequest.setExtensionActionOptions?.(
     { displayActionCountAsBadgeText: false },
     () => {
       void chrome.runtime.lastError;

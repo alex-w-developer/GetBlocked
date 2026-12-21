@@ -24,6 +24,11 @@
   "background": {
     "service_worker": "background.js"
   },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "getblocked@alex-w-developer.github.io"
+    }
+  },
   "permissions": [
     "declarativeNetRequest",
     "storage",
