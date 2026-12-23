@@ -515,7 +515,8 @@ async function recordDecoyedRequests(tabId, message) {
   }));
 }
 
-function acceptDecoyBatch(tabId, message) {
+function acceptDecoyBatch(sender, message) {
+  const tabId = sender.tab.id;
   const now = performance.now();
   let budget = decoyReportBudgets.get(tabId);
   if (!budget) {
@@ -531,6 +532,9 @@ function acceptDecoyBatch(tabId, message) {
   budget.pending++;
   queueUpdate(async () => {
     try {
+      // Firefox does not supply documentLifecycle. Check the current frame
+      // inside the existing batch budget before counting its requests.
+      if (sender.documentLifecycle === undefined && !(await isCurrentFirefoxFrame(sender))) return;
       await recordDecoyedRequests(tabId, message);
     } finally {
       budget.pending--;
@@ -560,6 +564,25 @@ function isPopupSender(sender) {
 
 function isTabSender(sender) {
   return sender.id === chrome.runtime.id && Number.isInteger(sender.tab?.id) && sender.tab.id >= 0;
+}
+
+function isDecoyReportSender(sender) {
+  if (!isTabSender(sender)) return false;
+  if (sender.documentLifecycle !== undefined) return sender.documentLifecycle === "active";
+  return chrome.runtime.getURL("").startsWith("moz-extension://") &&
+    Number.isInteger(sender.frameId) && sender.frameId >= 0 &&
+    typeof sender.url === "string" && sender.url.length > 0;
+}
+
+async function isCurrentFirefoxFrame(sender) {
+  try {
+    const frame = await chrome.webNavigation.getFrame({ tabId: sender.tab.id, frameId: sender.frameId });
+    return frame?.url === sender.url && !frame.errorOccurred &&
+      (sender.documentId === undefined || frame.documentId === sender.documentId);
+  } catch {
+    // The tab or frame may have been removed or navigated away.
+    return false;
+  }
 }
 
 function handleMessage(message, sender, sendResponse) {
@@ -601,12 +624,12 @@ function handleMessage(message, sender, sendResponse) {
   }
 
   if (message?.type === "GETBLOCKED_DECOYED_REQUESTS") {
-    if (!isTabSender(sender) || sender.documentLifecycle !== "active" ||
+    if (!isDecoyReportSender(sender) ||
         !globalThis.GetBlockedDecoyReports.isValidBatch(message, decoyReportDomains)) {
       sendResponse({ ok: false, error: "Invalid Decoy report" });
       return false;
     }
-    acceptDecoyBatch(sender.tab.id, message);
+    acceptDecoyBatch(sender, message);
     sendResponse({ ok: true });
     return false;
   }

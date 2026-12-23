@@ -751,7 +751,7 @@ function createReportWorker() {
     writes++;
     originalSet(items, callback);
   };
-  return { data, send, writes: () => writes, advance(ms) { now += ms; },
+  return { data, send, context, writes: () => writes, advance(ms) { now += ms; },
     settled: () => vm.runInContext("updateQueue", context) };
 }
 
@@ -775,6 +775,7 @@ test("worker only counts bounded catalog batches from active extension frames", 
   const worker = createReportWorker();
   for (const [message, sender] of [
     [batch, popup], [batch, { ...frame, documentLifecycle: "cached" }],
+    [batch, { ...frame, frameId: 0, documentLifecycle: undefined }],
     [batch, { ...frame, id: "foreign" }], [{ ...batch, domains: ["unknown.example"] }, frame],
     [{ ...batch, count: 65 }, frame], [{ ...batch, count: 0 }, frame], [{ ...batch, count: "1" }, frame],
     [{ ...batch, domains: [] }, frame]
@@ -793,4 +794,56 @@ test("worker only counts bounded catalog batches from active extension frames", 
   await worker.send(batch, frame);
   await worker.settled();
   assert.equal(worker.writes(), 5);
+});
+
+test("Firefox Decoy reports require a matching current frame", async () => {
+  const worker = createReportWorker();
+  worker.context.chrome.runtime.getURL = file => `moz-extension://test-extension/${file}`;
+  const sender = { ...frame, frameId: 0, documentLifecycle: undefined, documentId: "current-document" };
+  const currentFrame = { url: sender.url, documentId: sender.documentId, errorOccurred: false };
+  let foundFrame = currentFrame;
+  let lookups = 0;
+  worker.context.chrome.webNavigation.getFrame = async ({ tabId, frameId }) => {
+    assert.equal(tabId, sender.tab.id);
+    assert.equal(frameId, sender.frameId);
+    lookups++;
+    if (foundFrame instanceof Error) throw foundFrame;
+    return foundFrame;
+  };
+
+  for (const invalidSender of [
+    { ...sender, id: "foreign" },
+    { ...sender, frameId: -1 },
+    { ...sender, url: undefined },
+    { ...sender, documentLifecycle: "cached" }
+  ]) {
+    assert.equal((await worker.send(batch, invalidSender)).ok, false);
+  }
+  assert.equal(lookups, 0);
+
+  assert.equal((await worker.send(batch, sender)).ok, true);
+  await worker.settled();
+  assert.equal(worker.data.getblockedTabStats[3].decoyedRequests, 3);
+
+  // Firefox versions before documentId support can still verify the current URL.
+  foundFrame = { url: sender.url, errorOccurred: false };
+  worker.advance(1000);
+  assert.equal((await worker.send(batch, { ...sender, documentId: undefined })).ok, true);
+  await worker.settled();
+  assert.equal(worker.data.getblockedTabStats[3].decoyedRequests, 6);
+
+  for (const staleFrame of [
+    { ...currentFrame, url: "https://other.example/" },
+    { ...currentFrame, documentId: "different-document" },
+    { ...currentFrame, errorOccurred: true },
+    null,
+    new Error("Frame no longer exists")
+  ]) {
+    foundFrame = staleFrame;
+    worker.advance(1000);
+    await worker.send(batch, sender);
+    await worker.settled();
+    assert.equal(worker.data.getblockedTabStats[3].decoyedRequests, 6);
+  }
+  assert.equal(worker.writes(), 2);
 });
