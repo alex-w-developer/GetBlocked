@@ -11,6 +11,8 @@ const rulesPath = path.join(rootDir, "rules", "rules.json");
 const configPath = path.join(rootDir, "shared", "config.js");
 const unsafeDomainsPath = path.join(rootDir, "shared", "unsafe-domains.json");
 const unsafeRulesPath = path.join(rootDir, "rules", "unsafe.json");
+const firefoxRulesPath = path.join(rootDir, "rules", "firefox-rules.json");
+const firefoxUnsafeRulesPath = path.join(rootDir, "rules", "firefox-unsafe.json");
 
 const BLOCK_RULE_ID = 1;
 const CLEAN_URL_RULE_ID = 1000;
@@ -29,6 +31,16 @@ const BLOCK_RESOURCE_TYPES = [
   "websocket",
   "webtransport",
   "xmlhttprequest"
+];
+// Firefox rejects a whole rule containing an unsupported resource type.
+// It also distinguishes beacons and responsive images from ping and image.
+const FIREFOX_BLOCK_RESOURCE_TYPES = [
+  ...BLOCK_RESOURCE_TYPES.filter(type => type !== "webtransport"),
+  "beacon",
+  "imageset",
+  "web_manifest",
+  "xml_dtd",
+  "xslt"
 ];
 const CATEGORY_ORDER = [
   "Analytics",
@@ -103,7 +115,7 @@ function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function buildRules(domains, trackingParams) {
+function buildRules(domains, trackingParams, resourceTypes) {
   return [
     {
       id: BLOCK_RULE_ID,
@@ -114,7 +126,7 @@ function buildRules(domains, trackingParams) {
       condition: {
         requestDomains: domains,
         domainType: "thirdParty",
-        resourceTypes: BLOCK_RESOURCE_TYPES
+        resourceTypes
       }
     },
     {
@@ -138,6 +150,19 @@ function buildRules(domains, trackingParams) {
       }
     }
   ];
+}
+
+function buildUnsafeRules(unsafeDomains, resourceTypes) {
+  return unsafeDomains.length ? [{
+    id: UNSAFE_DOMAIN_RULE_ID,
+    // Blocking takes precedence over URL cleanup, including on navigation.
+    priority: 3,
+    action: { type: "block" },
+    condition: {
+      requestDomains: unsafeDomains,
+      resourceTypes: ["main_frame", ...resourceTypes]
+    }
+  }] : [];
 }
 
 function buildCategories(trackers) {
@@ -208,23 +233,14 @@ const domains = uniqueSorted(trackers.map((tracker) => tracker.domain));
 const siteByDomain = new Map(trackers.map(tracker => [tracker.domain, tracker.site || tracker.domain]));
 const trackerSites = Object.fromEntries(domains.map(domain => [domain, siteByDomain.get(domain)]));
 const categories = buildCategories(trackers);
-const rules = buildRules(domains, trackingParams);
-const unsafeRules = unsafeDomains.length ? [{
-  id: UNSAFE_DOMAIN_RULE_ID,
-  // Blocking takes precedence over URL cleanup, including on navigation.
-  priority: 3,
-  action: { type: "block" },
-  condition: {
-    requestDomains: unsafeDomains,
-    resourceTypes: ["main_frame", ...BLOCK_RESOURCE_TYPES]
-  }
-}] : [];
-
-writeJson(rulesPath, rules);
+writeJson(rulesPath, buildRules(domains, trackingParams, BLOCK_RESOURCE_TYPES));
 fs.writeFileSync(configPath, buildConfig({ trackerSites, categories, trackingParams }));
-writeJson(unsafeRulesPath, unsafeRules);
+writeJson(unsafeRulesPath, buildUnsafeRules(unsafeDomains, BLOCK_RESOURCE_TYPES));
+writeJson(firefoxRulesPath, buildRules(domains, trackingParams, FIREFOX_BLOCK_RESOURCE_TYPES));
+writeJson(firefoxUnsafeRulesPath, buildUnsafeRules(unsafeDomains, FIREFOX_BLOCK_RESOURCE_TYPES));
 
 console.log(`Generated ${rulesPath}`);
 console.log(`Generated ${configPath}`);
 console.log(`Tracker domains: ${domains.length}`);
 console.log(`Generated ${unsafeRulesPath} (${unsafeDomains.length} optional community domains)`);
+console.log(`Generated ${firefoxRulesPath} and ${firefoxUnsafeRulesPath}`);

@@ -15,6 +15,8 @@ const sourceFiles = [
   "popup/popup.js",
   "rules/rules.json",
   "rules/unsafe.json",
+  "rules/firefox-rules.json",
+  "rules/firefox-unsafe.json",
   "shared/unsafe-domains.json",
   "shared/config.js",
   "shared/tracker-scope.js",
