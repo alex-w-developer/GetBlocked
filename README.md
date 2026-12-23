@@ -167,6 +167,7 @@ This updates:
 - [rules/rules.json](rules/rules.json), used by Chrome `declarativeNetRequest`.
 - [shared/config.js](shared/config.js), used by page detection and to scope Decoy Mode to the tracker catalog.
 - [rules/unsafe.json](rules/unsafe.json), the separate optional community ruleset generated from [shared/unsafe-domains.json](shared/unsafe-domains.json).
+- [rules/firefox-rules.json](rules/firefox-rules.json) and [rules/firefox-unsafe.json](rules/firefox-unsafe.json), the corresponding rulesets for Firefox builds.
 
 Do not edit generated rules/config by hand unless you also update the generator or source catalog.
 

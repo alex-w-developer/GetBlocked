@@ -14,6 +14,10 @@ import { validateUnsafeDomains } from "./unsafe-domains.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const readJson = (file) => JSON.parse(fs.readFileSync(path.join(root, file), "utf8"));
 const entry = (domain, extra = {}) => ({ domain, category: "Analytics", label: domain, ...extra });
+const generatedOutputs = [
+  "rules/rules.json", "rules/unsafe.json",
+  "rules/firefox-rules.json", "rules/firefox-unsafe.json", "shared/config.js"
+];
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "getblocked-tooling-"));
@@ -45,7 +49,7 @@ test("generator rejects duplicate domains before creating outputs", (t) => {
     const result = run(path.join(dir, "scripts/generate-rules.mjs"));
     assert.equal(result.status, 1, result.output);
     assert.match(result.output, /Duplicate tracker domain in catalog: tracker\.example\.test/);
-    for (const file of ["rules/rules.json", "shared/config.js"]) {
+    for (const file of generatedOutputs) {
       assert.equal(fs.existsSync(path.join(dir, file)), false);
     }
   }
@@ -58,7 +62,7 @@ test("generator guards preserve existing outputs and reject broad domains", (t) 
   ]) {
     for (const existingOutputs of [false, true]) {
       const dir = generatorFixture(t, trackers);
-      const outputs = ["rules/rules.json", "shared/config.js"];
+      const outputs = generatedOutputs;
       if (existingOutputs) for (const output of outputs) fs.writeFileSync(path.join(dir, output), "sentinel\n");
       const result = run(path.join(dir, "scripts/generate-rules.mjs"));
       assert.equal(result.status, 1, result.output);
@@ -213,6 +217,8 @@ function writeJsonFixture(dir, manifestVersion = "0.2.0", packageVersion = "0.2.
     "manifest.json",
     "rules/rules.json",
     "rules/unsafe.json",
+    "rules/firefox-rules.json",
+    "rules/firefox-unsafe.json",
     "shared/unsafe-domains.json",
     "shared/tracker-catalog.json",
     "shared/tracking-params.json",
@@ -234,7 +240,7 @@ test("JSON checker identifies malformed and missing files and preserves valid ou
   const checker = path.join(root, "scripts/check-json.mjs");
   const valid = run(checker, [dir]);
   assert.equal(valid.status, 0, valid.output);
-  assert.match(valid.output, /JSON OK \(8 files\)/);
+  assert.match(valid.output, /JSON OK \(10 files\)/);
 
   fs.writeFileSync(path.join(dir, "manifest.json"), "{ invalid JSON }\n");
   const malformed = run(checker, [dir]);
@@ -254,7 +260,7 @@ test("JSON checker enforces matching manifest and package versions", (t) => {
   writeJsonFixture(dir, "0.2.0", "0.2.0");
   const matching = run(checker, [dir]);
   assert.equal(matching.status, 0, matching.output);
-  assert.match(matching.output, /JSON OK \(8 files\)/);
+  assert.match(matching.output, /JSON OK \(10 files\)/);
 
   writeJsonFixture(dir, "0.2.0", "0.2.1");
   const mismatched = run(checker, [dir]);
@@ -386,9 +392,9 @@ test("generator rejects unexplained overlaps before writing and retains document
   const passed = run(script);
   assert.equal(passed.status, 0, passed.output);
   assert.match(passed.output, /Retained a.example.com/);
-  const outputs = ["rules/rules.json", "shared/config.js"];
+  const outputs = generatedOutputs;
   const first = outputs.map(file => fs.readFileSync(path.join(dir, file), "utf8"));
-  assert.match(first[1], /"Social pixel": \[\s*"a.example.com"/);
+  assert.match(first[outputs.indexOf("shared/config.js")], /"Social pixel": \[\s*"a.example.com"/);
   assert.equal(run(script).status, 0);
   assert.deepEqual(outputs.map(file => fs.readFileSync(path.join(dir, file), "utf8")), first);
 });
@@ -659,7 +665,7 @@ test("community list rejects malformed, duplicate and broad shared-service domai
 test("invalid community input preserves all generated files", (t) => {
   const dir = generatorFixture(t, [entry("tracker.example.test")]);
   fs.writeFileSync(path.join(dir, "shared/unsafe-domains.json"), '{"domains":["vercel.app"]}');
-  const outputs = ["rules/rules.json", "rules/unsafe.json", "shared/config.js"];
+  const outputs = generatedOutputs;
   for (const output of outputs) fs.writeFileSync(path.join(dir, output), "sentinel\n");
   const result = run(path.join(dir, "scripts/generate-rules.mjs"));
   assert.equal(result.status, 1, result.output);
@@ -684,6 +690,28 @@ test("community source generates an opt-in ruleset outside tracker and Decoy sco
   const context = vm.createContext({});
   vm.runInContext(fs.readFileSync(path.join(root, "shared/config.js"), "utf8"), context);
   for (const domain of domains) assert.ok(!context.GetBlockedConfig.TRACKER_DOMAINS.includes(domain));
+});
+
+test("Firefox uses compatible tracker and community blocking rules", () => {
+  const manifest = readJson("manifest.json");
+  const chromiumResources = manifest.declarative_net_request.rule_resources;
+  const firefoxResources = manifest["firefox:declarative_net_request"].rule_resources;
+  assert.deepEqual(
+    firefoxResources.map(({ id, enabled }) => ({ id, enabled })),
+    chromiumResources.map(({ id, enabled }) => ({ id, enabled }))
+  );
+  for (const chromiumResource of chromiumResources) {
+    const firefoxResource = firefoxResources.find(resource => resource.id === chromiumResource.id);
+    const expectedRules = readJson(chromiumResource.path);
+    for (const rule of expectedRules) {
+      if (rule.action.type !== "block") continue;
+      assert.ok(rule.condition.resourceTypes.includes("webtransport"));
+      rule.condition.resourceTypes = rule.condition.resourceTypes
+        .filter(type => type !== "webtransport")
+        .concat("beacon", "imageset", "web_manifest", "xml_dtd", "xslt");
+    }
+    assert.deepEqual(readJson(firefoxResource.path), expectedRules);
+  }
 });
 
 test("community preference survives startup/update and stays independent of Decoy Mode", async () => {
@@ -751,7 +779,7 @@ function createReportWorker() {
     writes++;
     originalSet(items, callback);
   };
-  return { data, send, writes: () => writes, advance(ms) { now += ms; },
+  return { data, send, context, writes: () => writes, advance(ms) { now += ms; },
     settled: () => vm.runInContext("updateQueue", context) };
 }
 
@@ -775,6 +803,7 @@ test("worker only counts bounded catalog batches from active extension frames", 
   const worker = createReportWorker();
   for (const [message, sender] of [
     [batch, popup], [batch, { ...frame, documentLifecycle: "cached" }],
+    [batch, { ...frame, frameId: 0, documentLifecycle: undefined }],
     [batch, { ...frame, id: "foreign" }], [{ ...batch, domains: ["unknown.example"] }, frame],
     [{ ...batch, count: 65 }, frame], [{ ...batch, count: 0 }, frame], [{ ...batch, count: "1" }, frame],
     [{ ...batch, domains: [] }, frame]
@@ -793,4 +822,56 @@ test("worker only counts bounded catalog batches from active extension frames", 
   await worker.send(batch, frame);
   await worker.settled();
   assert.equal(worker.writes(), 5);
+});
+
+test("Firefox Decoy reports require a matching current frame", async () => {
+  const worker = createReportWorker();
+  worker.context.chrome.runtime.getURL = file => `moz-extension://test-extension/${file}`;
+  const sender = { ...frame, frameId: 0, documentLifecycle: undefined, documentId: "current-document" };
+  const currentFrame = { url: sender.url, documentId: sender.documentId, errorOccurred: false };
+  let foundFrame = currentFrame;
+  let lookups = 0;
+  worker.context.chrome.webNavigation.getFrame = async ({ tabId, frameId }) => {
+    assert.equal(tabId, sender.tab.id);
+    assert.equal(frameId, sender.frameId);
+    lookups++;
+    if (foundFrame instanceof Error) throw foundFrame;
+    return foundFrame;
+  };
+
+  for (const invalidSender of [
+    { ...sender, id: "foreign" },
+    { ...sender, frameId: -1 },
+    { ...sender, url: undefined },
+    { ...sender, documentLifecycle: "cached" }
+  ]) {
+    assert.equal((await worker.send(batch, invalidSender)).ok, false);
+  }
+  assert.equal(lookups, 0);
+
+  assert.equal((await worker.send(batch, sender)).ok, true);
+  await worker.settled();
+  assert.equal(worker.data.getblockedTabStats[3].decoyedRequests, 3);
+
+  // Firefox versions before documentId support can still verify the current URL.
+  foundFrame = { url: sender.url, errorOccurred: false };
+  worker.advance(1000);
+  assert.equal((await worker.send(batch, { ...sender, documentId: undefined })).ok, true);
+  await worker.settled();
+  assert.equal(worker.data.getblockedTabStats[3].decoyedRequests, 6);
+
+  for (const staleFrame of [
+    { ...currentFrame, url: "https://other.example/" },
+    { ...currentFrame, documentId: "different-document" },
+    { ...currentFrame, errorOccurred: true },
+    null,
+    new Error("Frame no longer exists")
+  ]) {
+    foundFrame = staleFrame;
+    worker.advance(1000);
+    await worker.send(batch, sender);
+    await worker.settled();
+    assert.equal(worker.data.getblockedTabStats[3].decoyedRequests, 6);
+  }
+  assert.equal(worker.writes(), 2);
 });

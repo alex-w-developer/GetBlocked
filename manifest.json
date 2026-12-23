@@ -24,6 +24,12 @@
   "background": {
     "service_worker": "background.js"
   },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "getblocked@alex-w-developer.github.io",
+      "strict_min_version": "128.0"
+    }
+  },
   "permissions": [
     "declarativeNetRequest",
     "storage",
@@ -44,6 +50,20 @@
         "id": "getblocked_unsafe_domains",
         "enabled": false,
         "path": "rules/unsafe.json"
+      }
+    ]
+  },
+  "firefox:declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "getblocked_static_rules",
+        "enabled": true,
+        "path": "rules/firefox-rules.json"
+      },
+      {
+        "id": "getblocked_unsafe_domains",
+        "enabled": false,
+        "path": "rules/firefox-unsafe.json"
       }
     ]
   },

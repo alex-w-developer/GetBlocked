@@ -8,6 +8,8 @@ const files = [
   "manifest.json",
   "rules/rules.json",
   "rules/unsafe.json",
+  "rules/firefox-rules.json",
+  "rules/firefox-unsafe.json",
   "shared/unsafe-domains.json",
   "shared/tracker-catalog.json",
   "shared/tracking-params.json",
